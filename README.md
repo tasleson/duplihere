@@ -50,6 +50,12 @@ that contains python files ...
 $ duplihere -l 10 -p -f '/home/user/somewhere/**/*.py' -f '/tmp/*.py'
 ```
 
+The hash signature printed for each duplicate (the "key" in the JSON) is what goes in an
+ignore file, one per line, `#` starts a comment.  Starting with version 0.11.0 the signatures
+are computed with XXH3 (64 bit) and will not change between releases or platforms.  Earlier
+versions used a hash that Rust does not guarantee to be stable, so ignore files created with
+them no longer match and must be regenerated.
+
 An example showing JSON output (not finalized)
 
 ```bash

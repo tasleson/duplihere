@@ -170,3 +170,35 @@ fn process_file_registers_line_hashes_and_buckets() {
         assert_eq!(ids, vec![0, 1]);
     }
 }
+
+/// Keys end up in ignore files that people keep for years, so the hash behind them must never
+/// change, not even across Rust releases.  If this fails the hash changed: that silently
+/// invalidates every saved ignore file, so don't "fix" it by updating the numbers without bumping
+/// a major version and telling users to regenerate their files.
+#[test]
+fn hashes_are_pinned_to_xxh3() {
+    // XXH3 64 of the empty input is a published test vector.
+    assert_eq!(calculate_hash(""), 0x2D06_8005_38D3_94C2);
+    assert_eq!(calculate_hash("hello"), GOLDEN_HELLO);
+
+    let dir = tempdir().unwrap();
+    let text = b"one\ntwo\nthree\n";
+    let a = write_file(dir.path(), "a.txt", text);
+    let b = write_file(dir.path(), "b.txt", b"  one\n  two\n  three\n  extra\n");
+    let cfg = crate::Config {
+        min_lines: 3,
+        ..crate::Config::default()
+    };
+    let report = crate::find_duplicates([a, b], &cfg).unwrap();
+
+    assert_eq!(report.duplicates.len(), 1);
+    assert_eq!(report.duplicates[0].key, GOLDEN_KEY);
+}
+
+/// XXH3 64 bit of "hello", also produced by the independent `twox-hash` implementation.
+const GOLDEN_HELLO: u64 = 0x9555_E855_5C62_DCFD;
+/// Key of the three lines "one", "two", "three".  This is a regression value pinned from this
+/// implementation, not a published test vector: the key is XXH3 64 bit of the little endian bytes
+/// of the three line signatures.  It was cross-checked against `twox-hash`, which computes the
+/// same digest independently.
+const GOLDEN_KEY: u64 = 7_939_448_954_101_991_128;

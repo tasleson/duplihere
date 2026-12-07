@@ -9,18 +9,40 @@ use crate::Error;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use rayon::prelude::*;
-use std::collections::{hash_map::DefaultHasher, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::hash::{Hash, Hasher};
 use std::io::{prelude::*, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use xxhash_rust::xxh3::{xxh3_64, Xxh3};
 
-/// Generates the hash for 'T' which in this case is a utf-8 string.
-pub(crate) fn calculate_hash<T: Hash>(t: T) -> u64 {
-    let mut s = DefaultHasher::new();
-    t.hash(&mut s);
-    s.finish()
+/// Generates the signature of one line of text, which should already be trimmed.
+pub(crate) fn calculate_hash(line: &str) -> u64 {
+    xxh3_64(line.as_bytes())
+}
+
+/// Incrementally combines hashes, or small integers, into one digest.  This is XXH3 64 bit with
+/// the default seed and secret, which is specified independently of Rust, unlike
+/// `std::hash::DefaultHasher`.  Values are fed in as little endian bytes so the result is the
+/// same on every platform.
+pub(crate) struct Digest(Xxh3);
+
+impl Digest {
+    pub(crate) fn new() -> Digest {
+        Digest(Xxh3::new())
+    }
+
+    pub(crate) fn add_u64(&mut self, v: u64) {
+        self.0.update(&v.to_le_bytes());
+    }
+
+    pub(crate) fn add_u32(&mut self, v: u32) {
+        self.0.update(&v.to_le_bytes());
+    }
+
+    pub(crate) fn finish(&self) -> u64 {
+        self.0.digest()
+    }
 }
 
 /// Line numbers are stored as `u32` to keep memory use down, so this is the most lines of one
@@ -76,9 +98,9 @@ pub(crate) fn rolling_hashes(file_signatures: &[u64], min_lines: usize) -> Vec<(
         let Ok(line_number) = u32::try_from(i) else {
             break;
         };
-        let mut s = DefaultHasher::new();
+        let mut s = Digest::new();
         for n in window {
-            n.hash(&mut s);
+            s.add_u64(*n);
         }
 
         let digest = s.finish();
@@ -137,11 +159,12 @@ impl Collision {
     }
 
     fn _signature(&mut self) {
-        let mut s = DefaultHasher::new();
+        let mut s = Digest::new();
 
         for i in &self.start_lines {
             let end = u64::from(i.line_number) + 1 + u64::from(self.num_lines);
-            (end, i.file_id).hash(&mut s);
+            s.add_u64(end);
+            s.add_u32(i.file_id);
         }
         self.sig = s.finish();
     }
@@ -228,7 +251,7 @@ pub(crate) fn maximize_collision(
     let mut offset: u32 = 0;
     let l_num = l_h.len();
     let r_num = r_h.len();
-    let mut s = DefaultHasher::new();
+    let mut s = Digest::new();
 
     loop {
         let l_index = l_info.line_number as usize + offset as usize;
@@ -236,7 +259,7 @@ pub(crate) fn maximize_collision(
 
         if l_index < l_num && r_index < r_num {
             if l_h[l_index] == r_h[r_index] {
-                l_h[l_index].hash(&mut s);
+                s.add_u64(l_h[l_index]);
                 offset = offset.saturating_add(1);
             } else {
                 break;

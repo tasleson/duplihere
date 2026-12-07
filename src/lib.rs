@@ -130,7 +130,8 @@ pub struct Config {
     /// rayon explicitly, so the `RAYON_NUM_THREADS` environment variable has no effect here.
     pub threads: usize,
     /// Duplicates whose [`Duplicate::key`] is in this set are still returned, but flagged with
-    /// [`Duplicate::ignored`] and left out of the totals.
+    /// [`Duplicate::ignored`] and left out of the totals.  Keys are stable from version 0.11.0
+    /// on, those saved by earlier versions will never match and must be regenerated.
     pub ignore_hashes: HashSet<u64>,
 }
 
@@ -182,7 +183,10 @@ impl Location {
 #[non_exhaustive]
 pub struct Duplicate {
     /// Hash signature of the text, put it in [`Config::ignore_hashes`] to suppress the
-    /// duplicate in later runs.
+    /// duplicate in later runs.  Keys are computed with XXH3 64 bit over the whitespace trimmed
+    /// lines and are stable from version 0.11.0 on: the same text gives the same key on every
+    /// platform and Rust version.  Keys from earlier versions used an unspecified hash and do
+    /// not match, ignore files made with them must be regenerated.
     pub key: u64,
     /// Number of duplicated lines.
     pub num_lines: usize,

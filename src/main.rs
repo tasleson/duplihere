@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
 // Copyright (C) 2019-2023 Tony Asleson <tony.asleson@gmail.com>
-#[macro_use]
-extern crate lazy_static;
-
 extern crate dashmap;
 extern crate rags_rs as rags;
 use glob::glob;
@@ -22,10 +19,6 @@ use std::sync::{Arc, Mutex};
 
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
-
-lazy_static! {
-    static ref FILE_LOOKUP: Mutex<FileId> = Mutex::new(FileId::new());
-}
 
 /// Generates the hash for 'T' which in this case is a utf-8 string.
 fn calculate_hash<T: Hash>(t: T) -> u64 {
@@ -127,27 +120,29 @@ struct Collision {
     sig: u64,
 }
 
-/// Used to convert a collision in our results to JSON for it.
-impl Serialize for Collision {
+/// A collision paired with the file lookup needed to turn its file ids back into names, which is
+/// what we serialize to JSON.
+#[derive(Debug)]
+struct CollisionJson<'a> {
+    collision: &'a Collision,
+    files: &'a FileId,
+}
+
+impl Serialize for CollisionJson<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        let file_lookup_lock = FILE_LOOKUP.lock().unwrap();
         let files_infos: Vec<(String, u32)> = self
+            .collision
             .start_lines
             .iter()
-            .map(|i| {
-                (
-                    file_lookup_lock.id_to_name(i.file_id).to_string(),
-                    i.line_number,
-                )
-            })
+            .map(|i| (self.files.id_to_name(i.file_id).to_string(), i.line_number))
             .collect();
 
         let mut fid = serializer.serialize_struct("Collision", 3)?;
-        fid.serialize_field("key", &self.key)?;
-        fid.serialize_field("num_lines", &self.num_lines)?;
+        fid.serialize_field("key", &self.collision.key)?;
+        fid.serialize_field("num_lines", &self.collision.num_lines)?;
         fid.serialize_field("files", &files_infos)?;
         fid.end()
     }
@@ -227,7 +222,7 @@ impl Collision {
 struct ReportResults<'a> {
     num_lines: u64,
     num_ignored: u64,
-    duplicates: &'a [Collision],
+    duplicates: Vec<CollisionJson<'a>>,
 }
 
 // Check to see if we are checking for duplicate text in the same file and that one or more lines
@@ -341,6 +336,7 @@ fn print_report(
     printable_results: &[Collision],
     opts: &Options,
     ignore_hashes: &HashMap<u64, bool>,
+    files: &FileId,
 ) {
     let mut num_lines: u64 = 0;
     let mut ignored: u64 = 0;
@@ -352,7 +348,6 @@ fn print_report(
             num_lines += (p.num_lines as usize * (p.start_lines.len() - 1)) as u64;
 
             if !opts.json {
-                let file_lookup_locked = FILE_LOOKUP.lock().unwrap();
                 println!(
                     "{}\nHash signature = {}\nFound {} copy & pasted lines in the following files:",
                     "*".repeat(80),
@@ -361,7 +356,7 @@ fn print_report(
                 );
 
                 for spec_file in &p.start_lines {
-                    let filename = file_lookup_locked.id_to_name(spec_file.file_id);
+                    let filename = files.id_to_name(spec_file.file_id);
                     let start_line = spec_file.line_number;
                     let end_line = start_line + p.num_lines;
                     println!(
@@ -374,7 +369,7 @@ fn print_report(
 
                 if opts.print {
                     print_dup_text(
-                        &file_lookup_locked.id_to_name(p.start_lines[0usize].file_id),
+                        &files.id_to_name(p.start_lines[0usize].file_id),
                         p.start_lines[0usize].line_number as usize,
                         p.num_lines as usize,
                     );
@@ -384,20 +379,22 @@ fn print_report(
     }
 
     if !opts.json {
-        let file_lookup_locked = FILE_LOOKUP.lock().unwrap();
         println!(
             "Found {} duplicate lines in {} chunks in {} files, {} chunks ignored.\n\
             https://github.com/tasleson/duplihere",
             num_lines,
             printable_results.len() - ignored as usize,
-            file_lookup_locked.number_files(),
+            files.number_files(),
             ignored
         )
     } else {
         let r = ReportResults {
             num_lines,
             num_ignored: ignored,
-            duplicates: printable_results,
+            duplicates: printable_results
+                .iter()
+                .map(|collision| CollisionJson { collision, files })
+                .collect(),
         };
         println!("{}", serde_json::to_string_pretty(&r).unwrap());
     }
@@ -463,6 +460,7 @@ fn process_report(
     results_hash: DashMap<u64, Collision>,
     opts: &Options,
     ignore_hashes: &HashMap<u64, bool>,
+    files: &FileId,
 ) {
     let mut final_report: Vec<Collision> = results_hash.into_iter().map(|(_, v)| v).collect();
     final_report.par_sort_unstable_by(|a, b| a.num_lines.cmp(&b.num_lines).reverse());
@@ -494,7 +492,7 @@ fn process_report(
             .then_with(|| a.start_lines[0].file_id.cmp(&b.start_lines[0].file_id))
     });
 
-    print_report(&printable_results, opts, ignore_hashes);
+    print_report(&printable_results, opts, ignore_hashes, files);
 }
 
 /// Open the user supplied file which contains the hash signatures for text that we don't
@@ -603,11 +601,13 @@ impl FileId {
     }
 }
 
-/// Get all files matching `file_globs` and update the global `FILE_LOOKUP`
-fn files_to_process(file_globs: &[String], exclude_dirs: &[String]) -> Vec<(u32, Arc<String>)> {
+/// Get all files matching `file_globs` and register them in `file_lookup`.
+fn files_to_process(
+    file_globs: &[String],
+    exclude_dirs: &[String],
+    file_lookup: &mut FileId,
+) -> Vec<(u32, Arc<String>)> {
     let mut files_to_process = Vec::new();
-    // Hold the lock on FILE_LOOKUP for the duration as we are single threaded here.
-    let mut file_lookup_locked = FILE_LOOKUP.lock().unwrap();
 
     // Canonicalize all excluded directories
     let excluded_paths: Vec<std::path::PathBuf> = exclude_dirs
@@ -671,7 +671,7 @@ fn files_to_process(file_globs: &[String], exclude_dirs: &[String]) -> Vec<(u32,
                     };
                     let name = Arc::new(c_name_str.to_string());
 
-                    if let Some(fid) = file_lookup_locked.register_file(Arc::clone(&name)) {
+                    if let Some(fid) = file_lookup.register_file(Arc::clone(&name)) {
                         files_to_process.push((fid, Arc::clone(&name)));
                     }
                 }
@@ -810,25 +810,24 @@ fn main() -> Result<(), rags::Error> {
     } else if opts.version {
         print_version();
     } else {
-        let results_hash: DashMap<u64, Collision>;
         let mut ignore_hash: HashMap<u64, bool> = HashMap::new();
 
-        // Dashmap scales well through ~3-4 threads, then stalls for our use case.
-        if opts.threads != 0 {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(opts.threads)
-                .build_global()
-                .unwrap();
+        // Dashmap scales well through ~3-4 threads, then stalls for our use case.  A thread
+        // count of 0 lets rayon match the number of cpu cores.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(opts.threads)
+            .build()
+            .unwrap();
+
+        if !opts.ignore.is_empty() {
+            ignore_hash = get_ignore_hashes(&opts.ignore);
         }
 
-        {
-            if !opts.ignore.is_empty() {
-                ignore_hash = get_ignore_hashes(&opts.ignore);
-            }
+        let mut file_lookup = FileId::new();
+        let files_to_process: Vec<(u32, Arc<String>)> =
+            files_to_process(&opts.file_globs, &opts.exclude_dirs, &mut file_lookup);
 
-            let files_to_process: Vec<(u32, Arc<String>)> =
-                files_to_process(&opts.file_globs, &opts.exclude_dirs);
-
+        pool.install(|| {
             let collision_hashes: DashMap<u64, Vec<LineId>> = DashMap::new();
             let file_hashes: Mutex<Vec<Vec<u64>>> =
                 Mutex::new(vec![vec![0; 0]; files_to_process.len()]);
@@ -843,11 +842,11 @@ fn main() -> Result<(), rags::Error> {
                 )
             });
 
-            results_hash =
+            let results_hash =
                 find_collisions(collision_hashes, &mut file_hashes.lock().unwrap(), &opts);
-        }
 
-        process_report(results_hash, &opts, &ignore_hash);
+            process_report(results_hash, &opts, &ignore_hash, &file_lookup);
+        });
     }
 
     Ok(())

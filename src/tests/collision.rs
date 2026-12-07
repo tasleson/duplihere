@@ -4,7 +4,7 @@
 
 //! Tests for locating duplicate regions and tidying up the results.
 
-use super::{collision, line, line_at, register_unique_file, test_file_hashes, MIN_LINES};
+use super::{collision, line, line_at, test_file_hashes, MIN_LINES};
 use crate::*;
 
 /// Two regions overlap only when they are in the same file and within `end` lines of each other.
@@ -256,13 +256,16 @@ fn scrub_dedups_and_computes_a_stable_signature() {
     assert_eq!(overlapping.start_lines, vec![line_at(0, 0)]);
 }
 
-/// The JSON form resolves file ids back to names through the global lookup.
+/// The JSON form resolves file ids back to names through the file lookup.
 #[test]
 fn collision_serializes_with_resolved_file_names() {
     const NUM_LINES: u32 = 4;
     const KEY: u64 = 0x1234;
-    let (first_id, first_name) = register_unique_file("serialize");
-    let (second_id, second_name) = register_unique_file("serialize");
+    let mut files = FileId::new();
+    let first_name = Arc::new("first".to_string());
+    let second_name = Arc::new("second".to_string());
+    let first_id = files.register_file(Arc::clone(&first_name)).unwrap();
+    let second_id = files.register_file(Arc::clone(&second_name)).unwrap();
 
     let c = collision(
         KEY,
@@ -270,8 +273,12 @@ fn collision_serializes_with_resolved_file_names() {
         vec![line_at(first_id, 0), line_at(second_id, 10)],
     );
 
+    let wrapped = CollisionJson {
+        collision: &c,
+        files: &files,
+    };
     let json: serde_json::Value =
-        serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        serde_json::from_str(&serde_json::to_string(&wrapped).unwrap()).unwrap();
 
     assert_eq!(json["key"], serde_json::json!(KEY));
     assert_eq!(json["num_lines"], serde_json::json!(NUM_LINES));

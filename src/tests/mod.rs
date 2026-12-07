@@ -8,11 +8,8 @@
 //! [`collision`] covers finding and cleaning up duplicate regions and [`files`] covers file
 //! name bookkeeping and option handling.
 //!
-//! Note that `FILE_LOOKUP` is process global and the tests run in parallel, so any test that
-//! touches it must use unique file names and only use the ids handed back to it.
 
 use crate::*;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 mod collision;
 mod files;
@@ -38,30 +35,6 @@ fn line_at(file_id: u32, line_number: u32) -> LineId {
         file_id,
         line_number,
     }
-}
-
-/// A file name no other test (or run) uses, so that registering it in the global `FILE_LOOKUP`
-/// always yields a fresh id.
-fn unique_name(tag: &str) -> Arc<String> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    Arc::new(format!(
-        "/duplihere-test/{}-{}-{}",
-        tag,
-        process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-/// Register a brand new name in the global `FILE_LOOKUP`, returning its id and name.  The lock
-/// is released before returning so callers can safely take it again.
-fn register_unique_file(tag: &str) -> (u32, Arc<String>) {
-    let name = unique_name(tag);
-    let id = FILE_LOOKUP
-        .lock()
-        .unwrap()
-        .register_file(Arc::clone(&name))
-        .expect("unique file name should not already be registered");
-    (id, name)
 }
 
 /// Build a `Collision` the way `maximize_collision` does, i.e. with an unset signature.

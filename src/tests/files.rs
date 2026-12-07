@@ -61,7 +61,7 @@ fn files_to_process_skips_directories_and_repeats() {
         // Deliberately matches a.txt a second time.
         format!("{}/a.txt", path_str(dir.path())),
     ];
-    let found = files_to_process(&globs, &[]);
+    let found = files_to_process(&globs, &[], &mut FileId::new());
 
     assert_eq!(
         sorted_names(&found),
@@ -79,7 +79,7 @@ fn files_to_process_filters_excluded_directories() {
 
     let globs = vec![format!("{}/**/*.txt", path_str(dir.path()))];
     let excludes = vec![path_str(&dir.path().join("skip")).to_string()];
-    let found = files_to_process(&globs, &excludes);
+    let found = files_to_process(&globs, &excludes, &mut FileId::new());
 
     assert_eq!(sorted_names(&found), vec![canonical(&keep)]);
 }
@@ -102,7 +102,7 @@ fn files_to_process_skips_names_that_are_not_utf8() {
     std::os::unix::fs::symlink(odd_dir.join("target.txt"), dir.path().join("link.txt")).unwrap();
 
     let globs = vec![format!("{}/*.txt", path_str(dir.path()))];
-    let found = files_to_process(&globs, &[]);
+    let found = files_to_process(&globs, &[], &mut FileId::new());
 
     assert_eq!(sorted_names(&found), vec![canonical(&keep)]);
 }

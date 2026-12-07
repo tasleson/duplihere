@@ -6,20 +6,29 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = ["cli"]
+# Everything only the command line tool needs.  Library users can turn this off with
+# `default-features = false` to avoid compiling the argument parser.
+cli = ["dep:rags-rs", "dep:libc", "dep:serde_json"]
+
+[[bin]]
+name = "duplihere"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
-rags-rs = "0.1.4"
+rags-rs = { version = "0.1.4", optional = true }
 glob = "0.3.0"
 
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0"}
+serde_json = { version = "1.0", optional = true }
 rayon = "1.3.0"
 dashmap = { version = "5.5.0", features = ["raw-api"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[build-dependencies]
-vergen-gix = { version = "9" }
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+serde_json = "1.0"

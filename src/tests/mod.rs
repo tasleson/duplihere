@@ -6,11 +6,11 @@
 //!
 //! The tests are split by area: [`hashing`] covers turning files into hash signatures,
 //! [`collision`] covers finding and cleaning up duplicate regions and [`files`] covers file
-//! name bookkeeping and option handling.
-//!
+//! name bookkeeping, while [`api`] covers the public interface.
 
-use crate::*;
+use crate::engine::*;
 
+mod api;
 mod collision;
 mod files;
 mod hashing;
@@ -58,7 +58,7 @@ fn write_file(dir: &std::path::Path, name: &str, contents: &[u8]) -> std::path::
     path
 }
 
-/// `&str` view of a path, for the APIs that take file names as strings.
+/// `&str` view of a path, for building glob patterns.
 fn path_str(path: &std::path::Path) -> &str {
     path.to_str().unwrap()
 }

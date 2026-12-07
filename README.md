@@ -80,6 +80,15 @@ $ duplihere -f /home/tasleson/projects/linux/init/main.c -l 5 -j
 
 ```
 
+### Library
+
+The detection is also available as a Rust library, see the crate documentation
+(`cargo doc --open`) for `find_duplicates`, `collect_files` and `Config`.
+Unlike the command line tool the library never prints and keeps no global state,
+read errors are returned in `Report::skipped` and line numbers are 1 based.
+Depend on it with `default-features = false` to leave out the command line
+parser and its dependencies (the `cli` feature).
+
 ### Status
 
 Tool has enough features and functionality for meaningful results.

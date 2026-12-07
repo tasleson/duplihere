@@ -4,8 +4,10 @@
 
 //! Tests for turning files into line and rolling hash signatures.
 
-use super::{path_str, write_file};
-use crate::*;
+use super::write_file;
+use crate::engine::*;
+use dashmap::DashMap;
+use std::sync::Mutex;
 use tempfile::tempdir;
 
 /// Hashing is a pure function of the input: equal input hashes equal, different input doesn't.
@@ -40,7 +42,7 @@ fn file_signatures_ignore_surrounding_whitespace() {
         b"let x = 1;\n        let x = 1;\n\tlet x = 1;   \nlet y = 2;\n",
     );
 
-    let sigs = file_signatures(path_str(&file));
+    let sigs = file_signatures(&file).0;
 
     assert_eq!(sigs.len(), 4);
     assert_eq!(sigs[0], sigs[1]);
@@ -55,7 +57,7 @@ fn file_signatures_keeps_blank_and_unterminated_lines() {
     let dir = tempdir().unwrap();
     let file = write_file(dir.path(), "ragged.txt", b"alpha\n\n   \nomega");
 
-    let sigs = file_signatures(path_str(&file));
+    let sigs = file_signatures(&file).0;
 
     let blank = calculate_hash("");
     assert_eq!(
@@ -69,13 +71,15 @@ fn file_signatures_keeps_blank_and_unterminated_lines() {
     );
 }
 
-/// A file we cannot open is reported on stderr and yields no signatures rather than panicking.
+/// A file we cannot open yields no signatures and a reason rather than panicking.
 #[test]
 fn file_signatures_missing_file_is_empty() {
     let dir = tempdir().unwrap();
     let missing = dir.path().join("does-not-exist.txt");
 
-    assert!(file_signatures(path_str(&missing)).is_empty());
+    let (sigs, problem) = file_signatures(&missing);
+    assert!(sigs.is_empty());
+    assert!(problem.unwrap().starts_with("unable to open"));
 }
 
 /// Binary garbage in an otherwise text file is decoded lossily instead of panicking.
@@ -84,7 +88,7 @@ fn file_signatures_handles_invalid_utf8() {
     let dir = tempdir().unwrap();
     let file = write_file(dir.path(), "binary.txt", b"a\xFFb\nplain\n");
 
-    let sigs = file_signatures(path_str(&file));
+    let sigs = file_signatures(&file).0;
 
     assert_eq!(sigs.len(), 2);
     assert_eq!(
@@ -144,27 +148,15 @@ fn process_file_registers_line_hashes_and_buckets() {
     let file_hashes: Mutex<Vec<Vec<u64>>> = Mutex::new(vec![vec![]; 2]);
     let collision_hashes: DashMap<u64, Vec<LineId>> = DashMap::new();
 
-    process_file(
-        0,
-        path_str(&first),
-        WINDOW_LINES,
-        &file_hashes,
-        &collision_hashes,
-    );
+    process_file(0, &first, WINDOW_LINES, &file_hashes, &collision_hashes);
 
-    let expected_signatures = file_signatures(path_str(&first));
+    let expected_signatures = file_signatures(&first).0;
     let expected_buckets = rolling_hashes(&expected_signatures, WINDOW_LINES).len();
     assert_eq!(expected_buckets, 3);
     assert_eq!(file_hashes.lock().unwrap()[0], expected_signatures);
     assert_eq!(collision_hashes.len(), expected_buckets);
 
-    process_file(
-        1,
-        path_str(&second),
-        WINDOW_LINES,
-        &file_hashes,
-        &collision_hashes,
-    );
+    process_file(1, &second, WINDOW_LINES, &file_hashes, &collision_hashes);
 
     assert_eq!(file_hashes.lock().unwrap()[1], expected_signatures);
     assert_eq!(

@@ -5,7 +5,8 @@
 //! Tests for locating duplicate regions and tidying up the results.
 
 use super::{collision, line, line_at, test_file_hashes, MIN_LINES};
-use crate::*;
+use crate::engine::*;
+use dashmap::DashMap;
 
 /// Two regions overlap only when they are in the same file and within `end` lines of each other.
 #[test]
@@ -169,16 +170,12 @@ fn walk_collision_merges_every_pair_into_one_result() {
 /// a single region contributes nothing (it is also dropped up front to save memory).
 #[test]
 fn find_collisions_drops_lone_entries_and_keeps_duplicates() {
-    let mut file_hashes = vec![vec![1, 2, 3, 4], vec![1, 2, 3, 4]];
+    let file_hashes = vec![vec![1, 2, 3, 4], vec![1, 2, 3, 4]];
     let collision_hash: DashMap<u64, Vec<LineId>> = DashMap::new();
     collision_hash.insert(0xA, vec![line(0)]);
     collision_hash.insert(0xB, vec![line(0), line(1)]);
 
-    let opts = Options {
-        lines: MIN_LINES,
-        ..Options::default()
-    };
-    let results = find_collisions(collision_hash, &mut file_hashes, &opts);
+    let results = find_collisions(collision_hash, &file_hashes, MIN_LINES);
 
     assert_eq!(results.len(), 1);
     let entry = results.iter().next().unwrap();
@@ -256,34 +253,15 @@ fn scrub_dedups_and_computes_a_stable_signature() {
     assert_eq!(overlapping.start_lines, vec![line_at(0, 0)]);
 }
 
-/// The JSON form resolves file ids back to names through the file lookup.
+/// The signature covers the end line and the file id.  Written as text, `(end 1, id 23)` and
+/// `(end 12, id 3)` both come out as "123", so they must be hashed as separate values.
 #[test]
-fn collision_serializes_with_resolved_file_names() {
-    const NUM_LINES: u32 = 4;
-    const KEY: u64 = 0x1234;
-    let mut files = FileId::new();
-    let first_name = Arc::new("first".to_string());
-    let second_name = Arc::new("second".to_string());
-    let first_id = files.register_file(Arc::clone(&first_name)).unwrap();
-    let second_id = files.register_file(Arc::clone(&second_name)).unwrap();
+fn signatures_do_not_confuse_adjacent_numbers() {
+    // end = line_number + 1 + num_lines
+    let mut left = collision(1, 0, vec![line_at(23, 0)]);
+    let mut right = collision(1, 11, vec![line_at(3, 0)]);
+    left.scrub();
+    right.scrub();
 
-    let c = collision(
-        KEY,
-        NUM_LINES,
-        vec![line_at(first_id, 0), line_at(second_id, 10)],
-    );
-
-    let wrapped = CollisionJson {
-        collision: &c,
-        files: &files,
-    };
-    let json: serde_json::Value =
-        serde_json::from_str(&serde_json::to_string(&wrapped).unwrap()).unwrap();
-
-    assert_eq!(json["key"], serde_json::json!(KEY));
-    assert_eq!(json["num_lines"], serde_json::json!(NUM_LINES));
-    assert_eq!(
-        json["files"],
-        serde_json::json!([[*first_name, 0], [*second_name, 10]])
-    );
+    assert_ne!(left.signature(), right.signature());
 }
